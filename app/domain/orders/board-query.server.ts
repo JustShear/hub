@@ -926,12 +926,17 @@ export interface LoadBoardResult {
   fetchedAt: string;
 }
 
-// Fetches a bounded total (PER_COLUMN_LIMIT * column count) of active
-// orders, buckets them into columns in JS using the exact same
-// getBoardColumnKey function the rest of the app uses (zero drift risk),
-// then slices each bucket to its own display limit. A column with more
-// matches than fit in the shared cap is topped up via loadMoreForColumn,
-// which queries that one column directly and indexedly.
+// Fetches each column's own first page (PER_COLUMN_LIMIT, plus one row to
+// know whether "load more" is needed) with that column's own where-fragment,
+// in parallel, then builds every card in one batch.
+//
+// This used to be ONE shared query capped at PER_COLUMN_LIMIT * column count,
+// bucketed afterwards. Once the shop had more active orders than that cap
+// (e.g. a Black Friday weekend), the rows that didn't make the shared cut
+// vanished from the board entirely - under the default sort, that meant the
+// NEWEST orders - and their column showed no "load more" either, because it
+// never saw them. Per-column queries make each column's page, and its
+// hasMore, exact no matter how busy any other column is.
 export async function loadBoardColumns(params: {
   shopId: string;
   filters: BoardFilters;
@@ -945,13 +950,32 @@ export async function loadBoardColumns(params: {
     AND: [baseWhere, { workflowStatus: { notIn: SPECIAL_STATUS_VALUES } }],
   };
 
-  const fetchCap = PER_COLUMN_LIMIT * BOARD_COLUMNS.length;
-  const rows = await db.shopifyOrder.findMany({
-    where,
-    select: BOARD_CARD_SELECT,
-    orderBy: buildSqlOrderBy(params.sort.field),
-    take: fetchCap,
-  });
+  const perColumnRows = await Promise.all(
+    BOARD_COLUMNS.map((column) =>
+      db.shopifyOrder.findMany({
+        where: { AND: [where, column.where] },
+        select: BOARD_CARD_SELECT,
+        orderBy: buildSqlOrderBy(params.sort.field),
+        take: PER_COLUMN_LIMIT + 1,
+      }),
+    ),
+  );
+  const columnHasMore = new Map(
+    BOARD_COLUMNS.map((column, i) => [
+      column.key,
+      (perColumnRows[i]?.length ?? 0) > PER_COLUMN_LIMIT,
+    ]),
+  );
+  // Column where-fragments are mutually exclusive by construction
+  // (deriveColumns), so an order can only come back once; the Map is just a
+  // guard so a future overlap could never render a card twice.
+  const rows = [
+    ...new Map(
+      perColumnRows
+        .flatMap((columnRows) => columnRows.slice(0, PER_COLUMN_LIMIT))
+        .map((row) => [row.id, row]),
+    ).values(),
+  ];
 
   const {
     blockedProofGroupIds,
@@ -993,7 +1017,7 @@ export async function loadBoardColumns(params: {
       interactive: column.interactive,
       readOnlyReason: column.readOnlyReason,
       cards: columnCards.slice(0, PER_COLUMN_LIMIT),
-      hasMore: columnCards.length > PER_COLUMN_LIMIT,
+      hasMore: columnHasMore.get(column.key) ?? false,
     };
   });
 

@@ -13,6 +13,7 @@ import {
 import { db } from "~/lib/db.server";
 import { loadBoardColumns } from "~/domain/orders/board-query.server";
 import { EMPTY_BOARD_FILTERS } from "~/domain/orders/board-filters";
+import { BOARD_COLUMNS } from "~/domain/orders/board-columns";
 
 // Every order this file creates is numbered "#board-test-<uuid>". Searching for that
 // prefix makes each test look only at its own orders. Without it, orders that OTHER
@@ -1250,4 +1251,61 @@ describe("loadBoardColumns (integration)", () => {
       expect(cards.some((c) => c.id === order.id)).toBe(true);
     });
   });
+
+  it("never loses a new order when the board has more active orders than it shows (Black Friday regression)", async () => {
+    // The board used to fetch ONE shared batch of 40 x column-count orders.
+    // Under the default sort (priority, then longest in state), a busy board
+    // pushed the newest orders past that cap: they vanished from every
+    // column, and their column showed no "load more" either.
+    const shop = await db.shop.findFirstOrThrow();
+    const longAgo = new Date(Date.now() - 30 * 86_400_000);
+    const busyCount = 40 * BOARD_COLUMNS.length + 5; // more than the old shared cap
+
+    const busy = await db.shopifyOrder.createManyAndReturn({
+      data: Array.from({ length: busyCount }, () => ({
+        shopId: shop.id,
+        shopifyOrderGid: `gid://shopify/Order/${randomUUID()}`,
+        orderNumber: `#board-test-${randomUUID()}`,
+        shopifyCreatedAt: longAgo,
+        tags: [],
+        rawPayload: {},
+        workflowStatus: OrderStatus.NEW,
+        workflowStatusChangedAt: longAgo, // sorts FIRST under the default sort
+      })),
+      select: { id: true },
+    });
+    createdOrderIds.push(...busy.map((o) => o.id));
+
+    // The brand-new order, in a different (quiet) column: it sorts LAST.
+    const fresh = await db.shopifyOrder.create({
+      data: {
+        shopId: shop.id,
+        shopifyOrderGid: `gid://shopify/Order/${randomUUID()}`,
+        orderNumber: `#board-test-${randomUUID()}`,
+        shopifyCreatedAt: new Date(),
+        tags: ["proof_sent"],
+        rawPayload: {},
+        workflowStatus: OrderStatus.NEW,
+        workflowStatusChangedAt: new Date(),
+      },
+    });
+    createdOrderIds.push(fresh.id);
+
+    const result = await loadBoard({
+      shopId: shop.id,
+      filters: EMPTY_BOARD_FILTERS,
+      sort: { field: "urgency_default" },
+      currentStaffUserId: "irrelevant",
+    });
+
+    const proofSent = result.columns.find((c) => c.key === "proof_sent");
+    expect(proofSent?.cards.map((c) => c.id)).toContain(fresh.id);
+
+    const newColumn = result.columns.find((c) => c.key === "new");
+    expect(newColumn?.cards).toHaveLength(40);
+    // The busy column must say there are more, so staff can load them.
+    expect(newColumn?.hasMore).toBe(true);
+    // And a quiet column must not claim more than it has.
+    expect(proofSent?.hasMore).toBe(false);
+  }, 60_000);
 });
