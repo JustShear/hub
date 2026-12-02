@@ -109,6 +109,9 @@ export async function loadProofGroupsForOrder(params: {
   const groups = await db.proofGroup.findMany({
     where: { orderId: params.orderId, order: { shopId: params.shopId } },
     orderBy: { createdAt: "asc" },
+    // The whole group -> versions -> assets/notes tree in one round trip
+    // instead of one sequential query per level.
+    relationLoadStrategy: "join",
     include: {
       proofRequirement: true,
       orderLines: { include: { orderLine: true } },
@@ -136,34 +139,6 @@ export async function loadProofGroupsForOrder(params: {
       ),
     ),
   ];
-  const reusedSources =
-    reusedFromIds.length === 0
-      ? []
-      : await db.proofVersion.findMany({
-          where: { id: { in: reusedFromIds } },
-          select: {
-            id: true,
-            proofGroup: { select: { order: { select: { id: true, orderNumber: true } } } },
-          },
-        });
-  const reusedSourceById = new Map(
-    reusedSources.map((v) => [
-      v.id,
-      { orderId: v.proofGroup.order.id, orderNumber: v.proofGroup.order.orderNumber },
-    ]),
-  );
-
-  const failures = await db.integrationFailure.findMany({
-    where: { relatedProofGroupId: { in: groups.map((g) => g.id) }, status: { in: OPEN_STATUSES } },
-    orderBy: { latestFailureAt: "desc" },
-  });
-  const failureByGroupId = new Map<string, (typeof failures)[number]>();
-  for (const failure of failures) {
-    if (failure.relatedProofGroupId && !failureByGroupId.has(failure.relatedProofGroupId)) {
-      failureByGroupId.set(failure.relatedProofGroupId, failure);
-    }
-  }
-
   const staffIds = [
     ...groups.map((g) => g.assignedStaffId),
     ...groups.flatMap((g) => g.artworkAssetLinks.map((l) => l.linkedByStaffId)),
@@ -171,7 +146,36 @@ export async function loadProofGroupsForOrder(params: {
     ...groups.flatMap((g) => g.versions.map((v) => v.createdByStaffId)),
     ...groups.flatMap((g) => g.versions.flatMap((v) => v.notes.map((n) => n.authorStaffId))),
   ];
-  const staffNames = await resolveStaffNames(staffIds);
+  // None of these three depends on another - only on `groups` - so they run
+  // together rather than as three round trips in a row.
+  const [reusedSources, failures, staffNames] = await Promise.all([
+    reusedFromIds.length === 0
+      ? Promise.resolve([])
+      : db.proofVersion.findMany({
+          where: { id: { in: reusedFromIds } },
+          select: {
+            id: true,
+            proofGroup: { select: { order: { select: { id: true, orderNumber: true } } } },
+          },
+        }),
+    db.integrationFailure.findMany({
+      where: { relatedProofGroupId: { in: groups.map((g) => g.id) }, status: { in: OPEN_STATUSES } },
+      orderBy: { latestFailureAt: "desc" },
+    }),
+    resolveStaffNames(staffIds),
+  ]);
+  const reusedSourceById = new Map(
+    reusedSources.map((v) => [
+      v.id,
+      { orderId: v.proofGroup.order.id, orderNumber: v.proofGroup.order.orderNumber },
+    ]),
+  );
+  const failureByGroupId = new Map<string, (typeof failures)[number]>();
+  for (const failure of failures) {
+    if (failure.relatedProofGroupId && !failureByGroupId.has(failure.relatedProofGroupId)) {
+      failureByGroupId.set(failure.relatedProofGroupId, failure);
+    }
+  }
 
   return groups.map((group): OrderDetailProofGroup => {
     const requirement = group.proofRequirement?.value ?? "UNDETERMINED";

@@ -56,6 +56,10 @@ async function loadStaffUserWithPermissions(
 ): Promise<StaffUserWithPermissions | null> {
   const staffUser = await db.staffUser.findUnique({
     where: { id: staffUserId },
+    // staff -> roles -> role -> permissions -> permission is five levels deep;
+    // by default that is five queries one after another, on every page load,
+    // before the page's own data can even start loading. One joined query.
+    relationLoadStrategy: "join",
     include: {
       roles: {
         include: {

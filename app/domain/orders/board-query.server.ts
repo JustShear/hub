@@ -999,6 +999,7 @@ export async function loadBoardColumns(params: {
   // the cards are sorted in JS below.
   const rows = await db.shopifyOrder.findMany({
     where: { id: { in: pageIds } },
+    relationLoadStrategy: "join",
     select: BOARD_CARD_SELECT,
   });
 

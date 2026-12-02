@@ -14,6 +14,12 @@ generator client {
   // emulation — same reason `prisma migrate` (which always uses a spawned
   // schema-engine process) works without this setting.
   engineType = "binary"
+  // Lets a query opt in to `relationLoadStrategy: "join"` - the whole nested
+  // include/select comes back in ONE database round trip instead of one
+  // sequential query per relation level. Changes nothing for queries that
+  // don't ask for it (the default stays "query"). See the drawer, staff
+  // lookup and board loaders.
+  previewFeatures = ["relationJoins"]
 }
 
 // ---------------------------------------------------------------------------
