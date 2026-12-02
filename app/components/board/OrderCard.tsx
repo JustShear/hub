@@ -54,17 +54,18 @@ export interface OrderCardProps {
 }
 
 // Priority, highest first: a manual cardTintOverride always wins (staff
-// correcting a specific order); otherwise embroidery (blue), then the green
-// placement/personalisation signal, then the general pink printing/upload
-// signals, else no tint. Pulled out of the JSX below since the nested
+// correcting a specific order); otherwise embroidery (blue), then the pink
+// printing/upload signals, then the green tail-name/placement signal, else no
+// tint. Pink outranks green: an order that needs printing reads as a printing
+// job even if it also carries a name. Pulled out of the JSX below since the nested
 // ternary it replaces was getting hard to read one level deeper.
 function tintClassName(card: BoardCard): string {
   if (card.cardTintOverride === "BLUE") return "bg-accent-blue";
   if (card.cardTintOverride === "PINK") return "bg-accent-pink";
   if (card.cardTintOverride === "NONE") return "bg-surface";
   if (card.hasEmbroideryLineMarker) return "bg-accent-blue";
-  if (card.hasGreenLineMarker) return "bg-accent-green";
   if (card.hasCustomerUpload || card.hasDecorationLineMarker) return "bg-accent-pink";
+  if (card.hasGreenLineMarker) return "bg-accent-green";
   return "bg-surface";
 }
 

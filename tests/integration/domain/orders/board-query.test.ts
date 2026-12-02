@@ -828,8 +828,9 @@ describe("loadBoardColumns (integration)", () => {
     }
 
     // Exactly what the options app writes when the customer types a name: the
-    // field as its own property AND inside the hidden summary. The Customize
-    // option set also earns pink, which green must beat.
+    // field as its own property AND inside the hidden summary. (The Customize
+    // option set also earns pink, which outranks green on the tile - this test
+    // is about the green marker flag itself.)
     const withName = await orderWith("Merry Christmas Singlet", [
       { name: "Add your name to the tail (optional)", value: "Sarah" },
       {
@@ -1213,8 +1214,8 @@ describe("loadBoardColumns (integration)", () => {
         properties: [{ name: "Option", value: "Custom Name" }],
       });
       const greenTitle = await makeOrder({ productTitle: "Long Tail Jumper - lower back" });
-      // green beats pink when both signals are present
-      const greenAndPink = await makeOrder({
+      // pink beats green when both signals are present
+      const pinkAndGreen = await makeOrder({
         properties: [
           { name: "Option", value: "lower back" },
           { name: "Add-Ons", value: "x" },
@@ -1238,13 +1239,12 @@ describe("loadBoardColumns (integration)", () => {
       const plain = await makeOrder({});
 
       const pink = await idsFor(["pink"]);
-      for (const order of [pinkProperty, pinkTitle, pinkUpload, pinkOverride]) {
+      for (const order of [pinkProperty, pinkTitle, pinkUpload, pinkOverride, pinkAndGreen]) {
         expect(pink.has(order.id)).toBe(true);
       }
       for (const order of [
         greenProperty,
         greenTitle,
-        greenAndPink,
         blueEmbroidery,
         overriddenBlue,
         overriddenNone,
@@ -1254,7 +1254,7 @@ describe("loadBoardColumns (integration)", () => {
       }
 
       const green = await idsFor(["green"]);
-      for (const order of [greenProperty, greenTitle, greenAndPink]) {
+      for (const order of [greenProperty, greenTitle]) {
         expect(green.has(order.id)).toBe(true);
       }
       for (const order of [
@@ -1262,6 +1262,7 @@ describe("loadBoardColumns (integration)", () => {
         pinkTitle,
         pinkUpload,
         pinkOverride,
+        pinkAndGreen,
         blueEmbroidery,
         overriddenBlue,
         overriddenNone,
@@ -1272,7 +1273,7 @@ describe("loadBoardColumns (integration)", () => {
 
       // Both chosen: the union.
       const both = await idsFor(["pink", "green"]);
-      for (const order of [pinkProperty, pinkOverride, greenProperty, greenAndPink]) {
+      for (const order of [pinkProperty, pinkOverride, greenProperty, pinkAndGreen]) {
         expect(both.has(order.id)).toBe(true);
       }
       expect(both.has(plain.id)).toBe(false);
@@ -1300,10 +1301,13 @@ describe("loadBoardColumns (integration)", () => {
           manual === "PINK" ||
           (manual === null &&
             !card.hasEmbroideryLineMarker &&
-            !card.hasGreenLineMarker &&
             (card.hasCustomerUpload || card.hasDecorationLineMarker));
         const expectedGreen =
-          manual === null && !card.hasEmbroideryLineMarker && card.hasGreenLineMarker;
+          manual === null &&
+          !card.hasEmbroideryLineMarker &&
+          !card.hasCustomerUpload &&
+          !card.hasDecorationLineMarker &&
+          card.hasGreenLineMarker;
         expect(pink.has(card.id), `pink for ${card.orderNumber}`).toBe(expectedPink);
         expect(green.has(card.id), `green for ${card.orderNumber}`).toBe(expectedGreen);
       }

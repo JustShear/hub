@@ -441,7 +441,7 @@ describe("OrderCard", () => {
     );
   });
 
-  it("shows green rather than pink when an order has both the green marker and a pink-triggering signal", () => {
+  it("shows pink rather than green when an order has both the green marker and a pink-triggering signal", () => {
     renderCard(
       makeCard({
         orderNumber: "#1016",
@@ -452,8 +452,8 @@ describe("OrderCard", () => {
       true,
     );
     const card = screen.getByRole("link", { name: "#1016" }).closest("div.rounded-lg");
-    expect(card).toHaveClass("bg-accent-green");
-    expect(card).not.toHaveClass("bg-accent-pink");
+    expect(card).toHaveClass("bg-accent-pink");
+    expect(card).not.toHaveClass("bg-accent-green");
   });
 
   it("shows blue rather than green when an order has both an embroidery marker and the green marker", () => {

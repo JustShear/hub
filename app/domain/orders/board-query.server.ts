@@ -771,8 +771,8 @@ const ORDER_AGE_DAYS: Record<string, number> = {
 //   1. a manual colour choice on the card always wins (PINK -> pink; BLUE or NONE
 //      -> neither pink nor green);
 //   2. otherwise embroidery makes it blue, so it is neither;
-//   3. otherwise a green marker makes it green;
-//   4. otherwise a customer upload or a decoration marker makes it pink.
+//   3. otherwise a customer upload or a decoration marker makes it pink;
+//   4. otherwise a green marker makes it green (pink outranks green).
 function lineHasPropertyMarker(markers: string[]): Prisma.ShopifyOrderWhereInput {
   return {
     lines: {
@@ -817,12 +817,12 @@ function tintWhere(tint: TintFilter): Prisma.ShopifyOrderWhereInput {
   };
 
   if (tint === "green") {
-    return { AND: [{ cardTintOverride: null }, { NOT: embroidery }, green] };
+    return { AND: [{ cardTintOverride: null }, { NOT: embroidery }, { NOT: pinkSignal }, green] };
   }
   return {
     OR: [
       { cardTintOverride: "PINK" },
-      { AND: [{ cardTintOverride: null }, { NOT: embroidery }, { NOT: green }, pinkSignal] },
+      { AND: [{ cardTintOverride: null }, { NOT: embroidery }, pinkSignal] },
     ],
   };
 }
