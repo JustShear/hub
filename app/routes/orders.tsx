@@ -41,26 +41,25 @@ export async function loader({ request }: Route.LoaderArgs) {
   const { filters, sort, view, visibleColumns } = parseBoardSearchParams(url.searchParams);
   const canManage = hasPermission(staffUser, "board.manage");
 
-  const board =
+  // All four are independent, so they run together instead of one after the
+  // other (each used to wait for the previous one's database round trip).
+  const [board, special, filterOptions, savedViews] = await Promise.all([
     view === "board"
-      ? await loadBoardColumns({
+      ? loadBoardColumns({
           shopId: staffUser.shopId,
           filters,
           sort,
           currentStaffUserId: staffUser.id,
         })
-      : null;
-  const special =
+      : null,
     view !== "board"
-      ? await loadSpecialView({
+      ? loadSpecialView({
           shopId: staffUser.shopId,
           view,
           filters,
           currentStaffUserId: staffUser.id,
         })
-      : null;
-
-  const [filterOptions, savedViews] = await Promise.all([
+      : null,
     getBoardFilterOptions(staffUser.shopId),
     listSavedViews(staffUser.id),
   ]);

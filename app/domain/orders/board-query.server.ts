@@ -584,24 +584,6 @@ const DECORATION_LINE_MARKERS = ["Printing", "Printed", "Add-Ons", "Customize"];
 // instead of pink, even if it also happens to carry one of the pink markers.
 const EMBROIDERY_LINE_MARKERS = ["Embroidery"];
 
-async function loadOrderIdsWithLinePropertyMarker(
-  orderIds: string[],
-  markers: string[],
-): Promise<Set<string>> {
-  if (orderIds.length === 0) return new Set();
-  const properties = await db.shopifyLineProperty.findMany({
-    where: {
-      orderLine: { orderId: { in: orderIds } },
-      OR: markers.flatMap((marker) => [
-        { name: { contains: marker, mode: "insensitive" as const } },
-        { value: { contains: marker, mode: "insensitive" as const } },
-      ]),
-    },
-    select: { orderLine: { select: { orderId: true } } },
-  });
-  return new Set(properties.map((p) => p.orderLine.orderId));
-}
-
 // Same pink signal as DECORATION_LINE_MARKERS, but matched against the
 // line's own product/variant title rather than a Shopify line property — any
 // title containing "printing" tints the card pink even when the line
@@ -618,22 +600,79 @@ const PINK_PRODUCT_TITLE_MARKERS = ["printing"];
 // carries it" reasoning as every other marker here.
 const GREEN_LINE_MARKERS = ["lower back", "Custom Name"];
 
-async function loadOrderIdsWithLineTitleMarker(
-  orderIds: string[],
-  markers: string[],
-): Promise<Set<string>> {
-  if (orderIds.length === 0) return new Set();
-  const lines = await db.shopifyOrderLine.findMany({
-    where: {
-      orderId: { in: orderIds },
-      OR: markers.flatMap((marker) => [
-        { productTitle: { contains: marker, mode: "insensitive" as const } },
-        { variantTitle: { contains: marker, mode: "insensitive" as const } },
-      ]),
-    },
-    select: { orderId: true },
-  });
-  return new Set(lines.map((l) => l.orderId));
+// ILIKE pattern for "contains this text, ignoring case" - the same match Prisma's
+// `contains` + mode "insensitive" produces, with LIKE's own wildcards escaped.
+function containsPattern(marker: string): string {
+  return `%${marker.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+interface LineMarkerOrderIds {
+  decoration: Set<string>;
+  embroidery: Set<string>;
+  green: Set<string>;
+}
+
+// All five "does any line of this order carry marker X" tile-colour signals,
+// answered in ONE round trip. They used to be five separate queries (three over
+// line properties, two over line titles) on every board load and every
+// 20-second poll; each was cheap alone but they were most of the loader's
+// query count. EXISTS stops at the first matching line, and the database
+// only sends back one row of five booleans per order.
+async function loadLineMarkerOrderIds(orderIds: string[]): Promise<LineMarkerOrderIds> {
+  const empty = { decoration: new Set<string>(), embroidery: new Set<string>(), green: new Set<string>() };
+  if (orderIds.length === 0) return empty;
+
+  const decoration = DECORATION_LINE_MARKERS.map(containsPattern);
+  const embroidery = EMBROIDERY_LINE_MARKERS.map(containsPattern);
+  const green = GREEN_LINE_MARKERS.map(containsPattern);
+  const pinkTitle = PINK_PRODUCT_TITLE_MARKERS.map(containsPattern);
+
+  // Each order's lines and their properties are read ONCE (via the indexed
+  // order -> line -> property path), then every marker is tested against that
+  // one set of rows. (A correlated EXISTS per marker looked tidier but made
+  // Postgres re-scan the lines table for every order - ~800 ms for 250 orders.)
+  // bool_or() ignores NULLs, so a missing variant title is simply "no match".
+  const rows = await db.$queryRaw<
+    {
+      orderId: string;
+      decorationProperty: boolean | null;
+      embroideryProperty: boolean | null;
+      greenProperty: boolean | null;
+      pinkTitle: boolean | null;
+      greenTitle: boolean | null;
+    }[]
+  >`
+    WITH ls AS MATERIALIZED (
+      SELECT id, "orderId", "productTitle", "variantTitle"
+      FROM "ShopifyOrderLine"
+      WHERE "orderId" = ANY(${orderIds}::text[])
+    ),
+    src AS (
+      SELECT ls."orderId", p.name AS a, p.value AS b, true AS is_property
+      FROM ls JOIN "ShopifyLineProperty" p ON p."orderLineId" = ls.id
+      UNION ALL
+      SELECT "orderId", "productTitle", "variantTitle", false FROM ls
+    )
+    SELECT "orderId",
+      bool_or(is_property AND (a ILIKE ANY(${decoration}::text[]) OR b ILIKE ANY(${decoration}::text[]))) AS "decorationProperty",
+      bool_or(is_property AND (a ILIKE ANY(${embroidery}::text[]) OR b ILIKE ANY(${embroidery}::text[]))) AS "embroideryProperty",
+      bool_or(is_property AND (a ILIKE ANY(${green}::text[]) OR b ILIKE ANY(${green}::text[]))) AS "greenProperty",
+      bool_or(NOT is_property AND (a ILIKE ANY(${pinkTitle}::text[]) OR b ILIKE ANY(${pinkTitle}::text[]))) AS "pinkTitle",
+      bool_or(NOT is_property AND (a ILIKE ANY(${green}::text[]) OR b ILIKE ANY(${green}::text[]))) AS "greenTitle"
+    FROM src
+    GROUP BY "orderId"
+  `;
+
+  // Two independent sources drive the same pink signal - a Shopify line
+  // property (DECORATION_LINE_MARKERS) or the line's own product title
+  // (PINK_PRODUCT_TITLE_MARKERS) - and the same for green, so each pair is
+  // unioned into the one Set toBoardCard already expects.
+  for (const row of rows) {
+    if (row.decorationProperty || row.pinkTitle) empty.decoration.add(row.orderId);
+    if (row.embroideryProperty) empty.embroidery.add(row.orderId);
+    if (row.greenProperty || row.greenTitle) empty.green.add(row.orderId);
+  }
+  return empty;
 }
 
 async function loadProofGroupBoardContext(rows: BoardOrderRow[]): Promise<{
@@ -659,11 +698,7 @@ async function loadProofGroupBoardContext(rows: BoardOrderRow[]): Promise<{
     warehousePickIndicators,
     openExceptionCaseOrderIds,
     customerUploadOrderIds,
-    decorationLinePropertyMarkerOrderIds,
-    embroideryLineMarkerOrderIds,
-    pinkProductTitleMarkerOrderIds,
-    greenLinePropertyMarkerOrderIds,
-    greenLineTitleMarkerOrderIds,
+    lineMarkers,
   ] = await Promise.all([
     loadBlockedProofGroupIds(proofGroupIds),
     resolveStaffNames(staffIds),
@@ -672,25 +707,7 @@ async function loadProofGroupBoardContext(rows: BoardOrderRow[]): Promise<{
     loadWarehousePickIndicatorsByOrderId(orderIds),
     loadOpenExceptionCaseOrderIds(orderIds),
     loadOrderIdsWithCustomerUpload(orderIds),
-    loadOrderIdsWithLinePropertyMarker(orderIds, DECORATION_LINE_MARKERS),
-    loadOrderIdsWithLinePropertyMarker(orderIds, EMBROIDERY_LINE_MARKERS),
-    loadOrderIdsWithLineTitleMarker(orderIds, PINK_PRODUCT_TITLE_MARKERS),
-    loadOrderIdsWithLinePropertyMarker(orderIds, GREEN_LINE_MARKERS),
-    loadOrderIdsWithLineTitleMarker(orderIds, GREEN_LINE_MARKERS),
-  ]);
-  // Two independent sources drive the same pink signal — a Shopify line
-  // property (DECORATION_LINE_MARKERS) or the line's own product title
-  // (PINK_PRODUCT_TITLE_MARKERS) — so they're unioned into the one Set
-  // toBoardCard/hasDecorationLineMarker already expects, rather than
-  // threading a second param through every board-loading entry point.
-  const decorationLineMarkerOrderIds = new Set([
-    ...decorationLinePropertyMarkerOrderIds,
-    ...pinkProductTitleMarkerOrderIds,
-  ]);
-  // Same dual-source pattern for the green signal.
-  const greenLineMarkerOrderIds = new Set([
-    ...greenLinePropertyMarkerOrderIds,
-    ...greenLineTitleMarkerOrderIds,
+    loadLineMarkerOrderIds(orderIds),
   ]);
   return {
     blockedProofGroupIds,
@@ -700,9 +717,9 @@ async function loadProofGroupBoardContext(rows: BoardOrderRow[]): Promise<{
     warehousePickIndicators,
     openExceptionCaseOrderIds,
     customerUploadOrderIds,
-    decorationLineMarkerOrderIds,
-    embroideryLineMarkerOrderIds,
-    greenLineMarkerOrderIds,
+    decorationLineMarkerOrderIds: lineMarkers.decoration,
+    embroideryLineMarkerOrderIds: lineMarkers.embroidery,
+    greenLineMarkerOrderIds: lineMarkers.green,
   };
 }
 
@@ -950,11 +967,15 @@ export async function loadBoardColumns(params: {
     AND: [baseWhere, { workflowStatus: { notIn: SPECIAL_STATUS_VALUES } }],
   };
 
-  const perColumnRows = await Promise.all(
+  // Step 1: just the ids of each column's first page - ten cheap queries.
+  // (Loading the full card for each column here would make Prisma run every
+  // nested relation - lines, proof groups, versions, assets, due dates,
+  // assignments... - once per column, roughly 70 extra queries per load.)
+  const perColumnIds = await Promise.all(
     BOARD_COLUMNS.map((column) =>
       db.shopifyOrder.findMany({
         where: { AND: [where, column.where] },
-        select: BOARD_CARD_SELECT,
+        select: { id: true },
         orderBy: buildSqlOrderBy(params.sort.field),
         take: PER_COLUMN_LIMIT + 1,
       }),
@@ -963,19 +984,23 @@ export async function loadBoardColumns(params: {
   const columnHasMore = new Map(
     BOARD_COLUMNS.map((column, i) => [
       column.key,
-      (perColumnRows[i]?.length ?? 0) > PER_COLUMN_LIMIT,
+      (perColumnIds[i]?.length ?? 0) > PER_COLUMN_LIMIT,
     ]),
   );
   // Column where-fragments are mutually exclusive by construction
-  // (deriveColumns), so an order can only come back once; the Map is just a
+  // (deriveColumns), so an order can only be in one list; the Set is just a
   // guard so a future overlap could never render a card twice.
-  const rows = [
-    ...new Map(
-      perColumnRows
-        .flatMap((columnRows) => columnRows.slice(0, PER_COLUMN_LIMIT))
-        .map((row) => [row.id, row]),
-    ).values(),
+  const pageIds = [
+    ...new Set(
+      perColumnIds.flatMap((columnRows) => columnRows.slice(0, PER_COLUMN_LIMIT).map((r) => r.id)),
+    ),
   ];
+  // Step 2: the full cards for all of those orders in ONE query. No orderBy -
+  // the cards are sorted in JS below.
+  const rows = await db.shopifyOrder.findMany({
+    where: { id: { in: pageIds } },
+    select: BOARD_CARD_SELECT,
+  });
 
   const {
     blockedProofGroupIds,
@@ -1189,7 +1214,23 @@ export interface BoardFilterOptions {
 // Distinct tags via a raw query (Postgres array columns have no
 // Prisma-native "distinct element" aggregate) — capped and read-only, no
 // user input is interpolated so this carries no injection risk.
+// The tag list is a DISTINCT over every order the shop has ever imported, so it
+// gets slower as history grows - and the board re-runs its loader every 20
+// seconds per open tab. The options only feed the filter dropdowns, so a minute
+// of staleness is invisible. (One app instance - ADR-0001 - so a per-process
+// cache is coherent.)
+const FILTER_OPTIONS_TTL_MS = 60_000;
+const filterOptionsCache = new Map<string, { at: number; value: BoardFilterOptions }>();
+
 export async function getBoardFilterOptions(shopId: string): Promise<BoardFilterOptions> {
+  const cached = filterOptionsCache.get(shopId);
+  if (cached && Date.now() - cached.at < FILTER_OPTIONS_TTL_MS) return cached.value;
+  const value = await loadBoardFilterOptions(shopId);
+  filterOptionsCache.set(shopId, { at: Date.now(), value });
+  return value;
+}
+
+async function loadBoardFilterOptions(shopId: string): Promise<BoardFilterOptions> {
   const [staff, tagRows] = await Promise.all([
     db.staffUser.findMany({
       where: { shopId, isActive: true },
