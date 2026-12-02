@@ -200,7 +200,7 @@ export interface BoardCard {
   hasDecorationLineMarker: boolean;
   /** At least one line's Shopify property name/value contains "Embroidery" — tinted blue instead of the pink hasDecorationLineMarker uses. */
   hasEmbroideryLineMarker: boolean;
-  /** At least one line's Shopify property name/value, or its product/variant title, contains "lower back" or "Custom Name" — tinted light green. */
+  /** At least one line's Shopify property name/value, or its product/variant title, contains "lower back", "Custom Name" or "name to the tail" — tinted light green. */
   hasGreenLineMarker: boolean;
   /** The customer left a free-text note at Shopify checkout (ShopifyOrder.noteFromCustomer) — never staff-authored. */
   hasCustomerNote: boolean;
@@ -598,7 +598,15 @@ const PINK_PRODUCT_TITLE_MARKERS = ["printing"];
 // line property name/value AND the product/variant title
 // (loadOrderIdsWithLineTitleMarker below), same "don't assume which side
 // carries it" reasoning as every other marker here.
-const GREEN_LINE_MARKERS = ["lower back", "Custom Name"];
+//
+// "name to the tail" is the label of the options app's optional field "Add
+// your name to the tail (optional)" (e.g. the Merry Christmas singlet). The
+// options app only writes a field the customer actually filled in - blank
+// ones are skipped - so the label appearing on an order, either as its own
+// line property or inside the hidden _options_summary, means a name was typed.
+// Deliberately the specific phrase, not "tail": that bare word matched
+// "Retail"/"Details" and tinted the wrong orders green.
+const GREEN_LINE_MARKERS = ["lower back", "Custom Name", "name to the tail"];
 
 // ILIKE pattern for "contains this text, ignoring case" - the same match Prisma's
 // `contains` + mode "insensitive" produces, with LIKE's own wildcards escaped.

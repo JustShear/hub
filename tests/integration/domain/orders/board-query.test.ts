@@ -797,6 +797,65 @@ describe("loadBoardColumns (integration)", () => {
     await db.shopifyLineProperty.delete({ where: { id: property.id } });
   });
 
+  it('tints green an order whose line carries the optional "Add your name to the tail" field, but not unrelated "tail" words', async () => {
+    const shop = await db.shop.findFirstOrThrow();
+
+    async function orderWith(productTitle: string, properties: { name: string; value: string }[]) {
+      const order = await db.shopifyOrder.create({
+        data: {
+          shopId: shop.id,
+          shopifyOrderGid: `gid://shopify/Order/${randomUUID()}`,
+          orderNumber: `#board-test-${randomUUID()}`,
+          shopifyCreatedAt: new Date(),
+          tags: [],
+          rawPayload: {},
+          workflowStatus: OrderStatus.NEW,
+        },
+      });
+      createdOrderIds.push(order.id);
+      const line = await db.shopifyOrderLine.create({
+        data: {
+          orderId: order.id,
+          shopifyLineGid: `gid://shopify/LineItem/${randomUUID()}`,
+          productTitle,
+          quantity: 1,
+        },
+      });
+      await db.shopifyLineProperty.createMany({
+        data: properties.map((p) => ({ orderLineId: line.id, ...p })),
+      });
+      return order;
+    }
+
+    // Exactly what the options app writes when the customer types a name: the
+    // field as its own property AND inside the hidden summary. The Customize
+    // option set also earns pink, which green must beat.
+    const withName = await orderWith("Merry Christmas Singlet", [
+      { name: "Add your name to the tail (optional)", value: "Sarah" },
+      {
+        name: "_options_summary",
+        value: "Option set~:~Customize~|~Add your name to the tail (optional)~:~Sarah",
+      },
+    ]);
+    // Field left blank: the options app writes no such property, only the set name.
+    const withoutName = await orderWith("Merry Christmas Singlet", [
+      { name: "_options_summary", value: "Option set~:~Customize" },
+    ]);
+    // "tail" inside other words must stay un-green.
+    const retail = await orderWith("Retail Details Hoodie", [{ name: "Note", value: "Retail Details" }]);
+
+    const result = await loadBoard({
+      shopId: shop.id,
+      filters: EMPTY_BOARD_FILTERS,
+      sort: { field: "urgency_default" },
+      currentStaffUserId: "irrelevant",
+    });
+    const cards = new Map(result.columns.flatMap((c) => c.cards).map((c) => [c.id, c]));
+    expect(cards.get(withName.id)?.hasGreenLineMarker).toBe(true);
+    expect(cards.get(withoutName.id)?.hasGreenLineMarker).toBe(false);
+    expect(cards.get(retail.id)?.hasGreenLineMarker).toBe(false);
+  });
+
   it("reports hasCustomerNote only for an order with a non-blank Shopify checkout note", async () => {
     const shop = await db.shop.findFirstOrThrow();
 
