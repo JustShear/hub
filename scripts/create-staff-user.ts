@@ -3,8 +3,12 @@
 // create-then-print-password-once pattern as prisma/seed.ts's admin account
 // and scripts/reset-admin-password.ts.
 //
+// The first argument is the SIGN-IN NAME: an email address or just a username
+// (e.g. "dakota"). It is only used to log in and to label the user menu.
+//
 // Usage:
 //   npm run db:create-staff -- "paul@justshear.com" "Paul" MANAGER
+//   npm run db:create-staff -- "dakota" "Dakota" ADMINISTRATOR
 
 import { randomBytes } from "node:crypto";
 import { db } from "../app/lib/db.server";
@@ -13,9 +17,10 @@ import { hashPassword } from "../app/auth/password.server";
 const VALID_ROLES = ["ADMINISTRATOR", "MANAGER", "ARTWORK_STAFF", "PRINT_STAFF", "PACKING_STAFF"];
 
 async function main() {
-  const [email, name, roleName] = process.argv.slice(2);
+  const [rawEmail, name, roleName] = process.argv.slice(2);
+  const email = rawEmail?.trim();
   if (!email || !name || !roleName) {
-    console.error('Usage: npm run db:create-staff -- "email@example.com" "Full Name" ROLE_NAME');
+    console.error('Usage: npm run db:create-staff -- "username-or-email" "Full Name" ROLE_NAME');
     console.error(`Valid roles: ${VALID_ROLES.join(", ")}`);
     process.exitCode = 1;
     return;
@@ -32,8 +37,9 @@ async function main() {
     where: { shopId_name: { shopId: shop.id, name: roleName } },
   });
 
-  const existing = await db.staffUser.findUnique({
-    where: { shopId_email: { shopId: shop.id, email } },
+  // Sign-in names are matched ignoring case, so "Dakota" must not coexist with "dakota".
+  const existing = await db.staffUser.findFirst({
+    where: { shopId: shop.id, email: { equals: email, mode: "insensitive" } },
   });
   if (existing) {
     throw new Error(

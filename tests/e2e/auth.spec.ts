@@ -42,6 +42,6 @@ test("shows a generic error for incorrect credentials", async ({ page }) => {
   await page.getByLabel("Password").fill("wrong-password");
   await page.getByRole("button", { name: "Sign in" }).click();
 
-  await expect(page.getByRole("alert")).toHaveText("Incorrect email or password.");
+  await expect(page.getByRole("alert")).toHaveText("Incorrect username or password.");
   await expect(page).toHaveURL(/\/login/);
 });

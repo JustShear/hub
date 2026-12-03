@@ -35,10 +35,10 @@ export async function action({ request }: Route.ActionArgs) {
     !emailValue ||
     !passwordValue
   ) {
-    return { error: "Enter your email and password." };
+    return { error: "Enter your username (or email) and password." };
   }
 
-  const email = emailValue;
+  const email = emailValue.trim();
   const password = passwordValue;
   const redirectTo =
     typeof redirectToValue === "string" && redirectToValue ? redirectToValue : "/dashboard";
@@ -56,8 +56,8 @@ export async function action({ request }: Route.ActionArgs) {
 
   if (!authenticated) {
     recordFailedLoginAttempt(email, requestIp);
-    // Deliberately generic — never reveal whether the email or the password was wrong.
-    return { error: "Incorrect email or password." };
+    // Deliberately generic — never reveal whether the username or the password was wrong.
+    return { error: "Incorrect username or password." };
   }
 
   clearLoginAttempts(email, requestIp);
@@ -73,9 +73,9 @@ export default function Login({ loaderData, actionData }: Route.ComponentProps) 
         <input type="hidden" name="redirectTo" value={loaderData.redirectTo} />
 
         <label className="flex flex-col gap-1">
-          <span className="text-sm">Email</span>
+          <span className="text-sm">Username or email</span>
           <input
-            type="email"
+            type="text"
             name="email"
             required
             autoComplete="username"

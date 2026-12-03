@@ -13,7 +13,7 @@
 // them; this script prints how many so nothing is left unnoticed.
 //
 // Usage:
-//   npm run db:deactivate-staff -- "ebony@justshear.com"
+//   npm run db:deactivate-staff -- "ebony@justshear.com"   (or a plain username)
 
 import { db } from "../app/lib/db.server";
 
@@ -26,8 +26,8 @@ async function main() {
   }
 
   const shop = await db.shop.findFirstOrThrow();
-  const staffUser = await db.staffUser.findUnique({
-    where: { shopId_email: { shopId: shop.id, email } },
+  const staffUser = await db.staffUser.findFirst({
+    where: { shopId: shop.id, email: { equals: email.trim(), mode: "insensitive" } },
   });
   if (!staffUser) {
     const others = await db.staffUser.findMany({
